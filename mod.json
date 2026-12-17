@@ -1,0 +1,16 @@
+{
+    "geode": "6.1.0",
+    "gd": { "win": "2.2091", "android": "2.2091" },
+    "version": "v0.1.0",
+    "id": "yourname.frame-window",
+    "name": "Frame Window Counter",
+    "developer": "yourname",
+    "description": "NaN-style frame window counter",
+    "tags": ["utility", "gameplay"],
+    "settings": {
+        "max-window": { "type": "int", "name": "Max frame window", "default": 12, "min": 1, "max": 20 },
+        "lookahead": { "type": "int", "name": "Survive ticks after input", "default": 120, "min": 10, "max": 960 },
+        "scan-speed": { "type": "int", "name": "Scan speed", "description": "Set to 1 if the replay desyncs", "default": 4, "min": 1, "max": 16 },
+        "sound": { "type": "bool", "name": "Input sound", "default": true }
+    }
+}
