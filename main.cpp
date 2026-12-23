@@ -10,12 +10,12 @@ using namespace geode::prelude;
 
 namespace {
 
-struct Click { int tick; bool down; int button; bool p1; };
+struct FWClick { int tick; bool down; int button; bool p1; };
 enum class FWMode { Record, Scan, Show };
 
-struct Session {
+struct FWSession {
     FWMode mode = FWMode::Record;
-    std::vector<Click> rec, last, macro, run;
+    std::vector<FWClick> rec, last, macro, run;
     std::vector<int> windows;
     std::array<int, 21> counts{};
     int lastEnd = 0, end = 0, goal = 0, stepTick = 0;
@@ -25,7 +25,7 @@ struct Session {
     bool done = false, passed = false, wasTest = false;
 } g;
 
-int setting(char const* key) {
+int cfg(char const* key) {
     return static_cast<int>(Mod::get()->getSettingValue<int64_t>(key));
 }
 
@@ -53,7 +53,7 @@ CCLabelBMFont* hudLine(int row) {
 }
 
 void drawCounter(int hit) {
-    for (int w = 1; w <= setting("max-window"); ++w) {
+    for (int w = 1; w <= cfg("max-window"); ++w) {
         auto line = hudLine(w);
         line->setString(fmt::format("{} frame: {}", w, g.counts[w]).c_str());
         line->setColor(w == hit ? ccc3(255, 230, 0) : ccc3(255, 255, 255));
@@ -62,7 +62,7 @@ void drawCounter(int hit) {
 
 void showInput(size_t i) {
     int w = g.windows[i];
-    if (w > setting("max-window")) return;
+    if (w > cfg("max-window")) return;
     ++g.counts[w];
     drawCounter(w);
     if (Mod::get()->getSettingValue<bool>("sound")) {
@@ -101,10 +101,10 @@ void startTrial() {
     if (g.idx >= 0) {
         int tick = g.macro[g.idx].tick;
         int following = g.idx + 1 < static_cast<int>(g.macro.size()) ? g.macro[g.idx + 1].tick : g.end;
-        g.goal = std::min(g.end, std::max(following + 1, tick + setting("lookahead")));
+        g.goal = std::min(g.end, std::max(following + 1, tick + cfg("lookahead")));
         g.run[g.idx].tick += g.off;
         std::stable_sort(g.run.begin(), g.run.end(),
-            [](Click const& a, Click const& b) { return a.tick < b.tick; });
+            [](FWClick const& a, FWClick const& b) { return a.tick < b.tick; });
     }
     restartRun();
 }
@@ -133,7 +133,7 @@ void startShow() {
     std::string csv = "input,time,frame_window\n";
     for (size_t i = 0; i < g.macro.size(); ++i) {
         int w = g.windows[i];
-        std::string value = w <= setting("max-window") ? std::to_string(w) : "-";
+        std::string value = w <= cfg("max-window") ? std::to_string(w) : "-";
         csv += fmt::format("{},{:.4f},{}\n", i + 1, g.macro[i].tick / 240.0, value);
     }
     (void)geode::utils::file::writeString(Mod::get()->getSaveDir() / "windows.csv", csv);
@@ -147,7 +147,7 @@ void startShow() {
 }
 
 // decide the next offset to test
-void advance(bool passed) {
+void advanceScan(bool passed) {
     if (g.idx < 0) {
         if (!passed) {
             Notification::create("Replay desynced. Turn off CBF, set scan speed to 1", NotificationIcon::Error)->show();
@@ -167,7 +167,7 @@ void advance(bool passed) {
 
     int count = static_cast<int>(g.macro.size());
     while (g.idx < count) {
-        if (g.hi - g.lo + 1 > setting("max-window")) finishInput();
+        if (g.hi - g.lo + 1 > cfg("max-window")) finishInput();
         else if (validShift()) break;
         else if (g.off < 0) g.off = 1;
         else finishInput();
@@ -181,7 +181,7 @@ void startScan() {
     auto pl = PlayLayer::get();
     int end = pl->m_gameState.m_currentProgress;
     auto macro = g.rec;
-    std::erase_if(macro, [end](Click const& c) { return c.tick >= end; });
+    std::erase_if(macro, [end](FWClick const& c) { return c.tick >= end; });
     if (macro.empty()) {
         macro = g.last;
         end = g.lastEnd;
@@ -227,7 +227,7 @@ class $modify(GJBaseGameLayer) {
         if (g.mode != FWMode::Record && !g.done) {
             if (now >= g.goal) g.done = g.passed = true;
             else while (g.next < g.run.size() && g.run[g.next].tick <= now) {
-                Click c = g.run[g.next];
+                FWClick c = g.run[g.next];
                 if (g.mode == FWMode::Show) showInput(g.next);
                 ++g.next;
                 g.injecting = true;
@@ -251,19 +251,19 @@ class $modify(GJBaseGameLayer) {
         auto start = clock::now();
         while (g.mode == FWMode::Scan && clock::now() - start < std::chrono::milliseconds(30)) {
             if (!g.done) {
-                int before = m_gameState.m_currentProgress;
-                GJBaseGameLayer::update(setting("scan-speed") / 60.f);
-                if (!g.done && m_levelEndAnimationStarted) g.done = g.passed = true;
-                else if (!g.done && before == m_gameState.m_currentProgress) break;
+                auto before = m_gameState.m_currentProgress;
+                GJBaseGameLayer::update(cfg("scan-speed") / 60.f);
+                // no progress (e.g. end animation): let the game run a real frame
+                if (!g.done && before == m_gameState.m_currentProgress) break;
             }
-            if (g.done) advance(g.passed);
+            if (g.done) advanceScan(g.passed);
         }
     }
 };
 
 class $modify(PlayLayer) {
     bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        g = Session{};
+        g = FWSession{};
         return PlayLayer::init(level, useReplay, dontCreateObjects);
     }
 
@@ -274,7 +274,7 @@ class $modify(PlayLayer) {
         g.resetting = false;
         if (g.mode == FWMode::Record) {
             int now = m_gameState.m_currentProgress;
-            std::erase_if(g.rec, [now](Click const& c) { return c.tick >= now; });
+            std::erase_if(g.rec, [now](FWClick const& c) { return c.tick >= now; });
         }
     }
 
@@ -296,16 +296,12 @@ class $modify(PlayLayer) {
         if (g.mode == FWMode::Show) {
             // never call the original for a replay: show the result and restart
             std::string text;
-            for (int w = 1; w <= setting("max-window"); ++w) {
+            for (int w = 1; w <= cfg("max-window"); ++w) {
                 if (g.counts[w]) text += fmt::format("{} frame: {}\n", w, g.counts[w]);
             }
             g.done = true;
-            queueInMainThread([text] {
-                if (auto pl = PlayLayer::get()) {
-                    pl->resetLevelFromStart();
-                    FLAlertLayer::create("Frame Windows", text, "OK")->show();
-                }
-            });
+            this->resetLevelFromStart();
+            FLAlertLayer::create("Frame Windows", text, "OK")->show();
             return;
         }
         g.last = g.rec;
